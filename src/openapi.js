@@ -844,6 +844,11 @@ function buildPaths() {
     },
   };
   base["/contacts/{id}/notes/{noteId}"] = {
+    get: {
+      tags: ["Contatti"], summary: "Nota singola del contatto",
+      parameters: [pathId(), pathId("noteId")], security: tenantSec(),
+      responses: jsonResponse(200, { note: { $ref: "#/components/schemas/ContactNote" } }),
+    },
     delete: {
       tags: ["Contatti"], summary: "Elimina una nota",
       parameters: [pathId(), pathId("noteId")], security: tenantSec(), responses: jsonDeleted(),

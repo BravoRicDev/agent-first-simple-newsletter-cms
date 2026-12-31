@@ -4,7 +4,7 @@ import { sendError, sendList, getPaging, requireAnyId, getLocationId, buildMeta 
 import {
   createContact, getContact, updateContact, deleteContact,
   listContacts, searchContacts, upsertContact, findDuplicates,
-  getContactNotes, createContactNote, updateContactNote, deleteContactNote,
+  getContactNotes, getContactNote, createContactNote, updateContactNote, deleteContactNote,
   getContactTasks, createContactTask, updateContactTask, deleteContactTask,
   getContactFollowers, addContactFollower, removeContactFollower,
   getContactAppointments, getContactEmailVerification,
@@ -12,6 +12,9 @@ import {
 } from "../../services/contacts-clone.js";
 import { recordComparison, isPassthroughActive, compareGhlSubset } from "../../services/ghl-parity.js";
 import { logger } from "../../services/logger.js";
+import rateLimit from "express-rate-limit";
+import { syncSingleContact, SINGLE_CONTACT_RESOURCES } from "../../services/source-sync/index.js";
+import { CONTACT_REF_RE, resolveLocalContact, getContactNotesState } from "../../services/source-sync/sync-state.js";
 
 const router = Router();
 
@@ -330,6 +333,22 @@ router.post("/contacts/:contactId/notes", async (req, res, next) => {
   }
 });
 
+// GET /contacts/:contactId/notes/:noteId
+router.get("/contacts/:contactId/notes/:noteId", async (req, res, next) => {
+  try {
+    const contactId = requireAnyId(req.params.contactId, res);
+    if (!contactId) return;
+    const noteId = requireAnyId(req.params.noteId, res);
+    if (!noteId) return;
+
+    const note = await getContactNote(req.tenant.siteId, contactId, noteId);
+    res.json({ note });
+  } catch (err) {
+    if (err.status === 404) return sendError(res, 404, err.message);
+    next(err);
+  }
+});
+
 // PUT /contacts/:contactId/notes/:noteId
 router.put("/contacts/:contactId/notes/:noteId", async (req, res, next) => {
   try {
@@ -544,6 +563,68 @@ router.delete("/contacts/:contactId/tags", async (req, res, next) => {
     if (err.status === 404) return sendError(res, 404, err.message);
     next(err);
   }
+});
+
+// ── Sync singolo contatto dal sorgente (stesso servizio di /api/agent/...) ──
+// GET /contacts/:contactId/sync-status
+router.get("/contacts/:contactId/sync-status", async (req, res, next) => {
+  try {
+    const siteId = req.tenant.siteId;
+    if (!CONTACT_REF_RE.test(String(req.params.contactId))) {
+      return sendError(res, 400, "contactId non valido");
+    }
+    const contact = await resolveLocalContact(siteId, req.params.contactId);
+    if (!contact) return sendError(res, 404, "Contatto non trovato");
+    res.json({
+      siteId,
+      contact: { id: contact.id, sourceId: contact.source_id || null },
+      notes: await getContactNotesState(siteId, contact.id),
+    });
+  } catch (err) { next(err); }
+});
+
+const cloneSingleSyncLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 30,
+  keyGenerator: (req) => `s${req.tenant?.siteId ?? "anon"}`,
+  message: { statusCode: 429, message: "Troppe richieste di sync per contatto, riprova tra poco" },
+  standardHeaders: true,
+  legacyHeaders: false,
+  validate: false,
+});
+
+const CLONE_SINGLE_SYNC_ERRORS = {
+  invalid_contact_id: [400, "contactId non valido"],
+  not_enabled: [409, "source-sync non abilitato per questo sito"],
+  master_disabled: [409, "master non disponibile: sync saltato"],
+  already_running: [409, "Sync di questo contatto già in corso"],
+  not_linked: [422, "Contatto locale non collegato al sorgente (nessun source_id)"],
+  not_found: [404, "Contatto non trovato"],
+  budget_exhausted: [429, "Budget API sorgente esaurito"],
+};
+
+// POST /contacts/:contactId/sync  body: { resources?: [...], dryRun?: bool }
+router.post("/contacts/:contactId/sync", cloneSingleSyncLimiter, async (req, res, next) => {
+  try {
+    const siteId = req.tenant.siteId;
+    let resources = null;
+    if (req.body?.resources !== undefined) {
+      const r = req.body.resources;
+      if (!Array.isArray(r) || !r.length || !r.every((x) => SINGLE_CONTACT_RESOURCES.includes(x))) {
+        return sendError(res, 400, `resources deve essere un sottoinsieme non vuoto di ${JSON.stringify(SINGLE_CONTACT_RESOURCES)}`);
+      }
+      resources = r;
+    }
+    const out = await syncSingleContact(siteId, req.params.contactId, { resources, dryRun: req.body?.dryRun === true });
+    if (out.reason === "slave") {
+      return res.status(409).json({ statusCode: 409, message: "Sito slave: sincronizzare il master", reason: "slave", masterSiteId: out.masterSiteId });
+    }
+    if (!out.ok && out.reason) {
+      const [status, message] = CLONE_SINGLE_SYNC_ERRORS[out.reason] || [500, out.reason];
+      return res.status(status).json({ statusCode: status, message, reason: out.reason });
+    }
+    res.json(out);
+  } catch (err) { next(err); }
 });
 
 export default router;

@@ -66,6 +66,16 @@ export const META = {
     description: { en: "Reads the site's source API call budget, including today's usage, maximum allowance and remaining calls.", it: "Legge il budget di chiamate API sorgente del sito, inclusi utilizzo odierno, massimo consentito e chiamate rimanenti." },
     inputSchema: { site_id: z.number() },
   },
+  "GET /api/agent/sites/:siteId/source-sync/contacts/:contactId/sync-status": {
+    name: "source_sync_contact_status_get",
+    description: { en: "Reads when a contact's notes were last synced from the source (time, origin, count, last error, local note count); database only, no source calls. contact_id is the source id or the internal numeric id.", it: "Legge quando le note di un contatto sono state sincronizzate per l'ultima volta dal sorgente (data, origine, conteggio, ultimo errore, note locali); solo database, nessuna chiamata al sorgente. contact_id è l'id sorgente o l'id interno numerico." },
+    inputSchema: { site_id: z.number(), contact_id: z.string() },
+  },
+  "POST /api/agent/sites/:siteId/source-sync/contacts/:contactId/sync": {
+    name: "source_sync_contact_sync",
+    description: { en: "Forces a synchronous source sync of ONE contact (notes, tasks, opportunities, conversations, appointments) and returns new note ids. Optional resources subset and dryRun; fails with 409 on slave sites (sync the master) and 429 when the source budget is exhausted.", it: "Forza una sincronizzazione sincrona di UN contatto dal sorgente (note, task, opportunità, conversazioni, appuntamenti) e restituisce gli id delle note nuove. resources e dryRun opzionali; 409 sui siti slave (sincronizzare il master), 429 a budget sorgente esaurito." },
+    inputSchema: { site_id: z.number(), contact_id: z.string(), resources: z.array(z.enum(["contact", "notes", "tasks", "opportunities", "conversations", "appointments"])).optional(), dryRun: z.boolean().optional() },
+  },
   "POST /api/agent/sites/:siteId/source-push/run": {
     name: "source_push_run",
     description: { en: "Starts draining the site's outbound source push queue in the background; optional limit defaults to 20 and is capped at 100.", it: "Avvia in background lo svuotamento della coda push sorgente del sito; limit opzionale predefinito a 20 e massimo 100." },

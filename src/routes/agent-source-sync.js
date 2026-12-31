@@ -1,7 +1,9 @@
 import { query } from "../db.js";
 import { encryptSecret } from "../services/crypto.js";
 import { assertPublicHttpUrl } from "../services/ssrf.js";
-import { runSync, isRunning } from "../services/source-sync/index.js";
+import rateLimit from "express-rate-limit";
+import { runSync, isRunning, syncSingleContact, SINGLE_CONTACT_RESOURCES } from "../services/source-sync/index.js";
+import { CONTACT_REF_RE, resolveLocalContact, getContactNotesState } from "../services/source-sync/sync-state.js";
 import { loadConfig } from "../services/source-sync/client.js";
 import { canAccessSite, requireAgent } from "./agent-helpers.js";
 
@@ -216,6 +218,74 @@ export function registerSourceSyncRoutes(router) {
       const dryRun = req.body?.dryRun === true;
       runSync(siteId, { resources, dryRun }).catch(() => {});
       res.json({ started: true });
+    } catch (err) { next(err); }
+  });
+
+  // ── Sync per singolo contatto ─────────────────────────────────────────
+  // :contactId = id sorgente oppure id interno numerico.
+  router.get("/api/agent/sites/:siteId/source-sync/contacts/:contactId/sync-status", requireAgent, async (req, res, next) => {
+    try {
+      const siteId = parseInt(req.params.siteId, 10);
+      if (!(await canAccessSite(req.user, siteId))) {
+        return res.status(403).json({ error: "Accesso negato" });
+      }
+      if (!CONTACT_REF_RE.test(String(req.params.contactId))) {
+        return res.status(400).json({ error: "contactId non valido" });
+      }
+      const contact = await resolveLocalContact(siteId, req.params.contactId);
+      if (!contact) return res.status(404).json({ error: "Contatto non trovato" });
+      res.json({
+        siteId,
+        contact: { id: contact.id, sourceId: contact.source_id || null },
+        notes: await getContactNotesState(siteId, contact.id),
+      });
+    } catch (err) { next(err); }
+  });
+
+  const singleContactLimiter = rateLimit({
+    windowMs: 60 * 1000,
+    max: 30,
+    keyGenerator: (req) => `u${req.user?.id ?? "anon"}`,
+    message: { error: "Troppe richieste di sync per contatto, riprova tra poco" },
+    standardHeaders: true,
+    legacyHeaders: false,
+    validate: false,
+  });
+
+  const SINGLE_SYNC_ERRORS = {
+    invalid_contact_id: [400, "contactId non valido"],
+    not_enabled: [409, "source-sync non abilitato per questo sito"],
+    master_disabled: [409, "master non disponibile: sync saltato"],
+    already_running: [409, "Sync di questo contatto già in corso"],
+    not_linked: [422, "Contatto locale non collegato al sorgente (nessun source_id)"],
+    not_found: [404, "Contatto non trovato"],
+    budget_exhausted: [429, "Budget API sorgente esaurito"],
+  };
+
+  router.post("/api/agent/sites/:siteId/source-sync/contacts/:contactId/sync", requireAgent, singleContactLimiter, async (req, res, next) => {
+    try {
+      const siteId = parseInt(req.params.siteId, 10);
+      if (!(await canAccessSite(req.user, siteId))) {
+        return res.status(403).json({ error: "Accesso negato" });
+      }
+      let resources = null;
+      if (req.body?.resources !== undefined) {
+        const r = req.body.resources;
+        if (!Array.isArray(r) || !r.length || !r.every((x) => SINGLE_CONTACT_RESOURCES.includes(x))) {
+          return res.status(400).json({ error: `resources deve essere un sottoinsieme non vuoto di ${JSON.stringify(SINGLE_CONTACT_RESOURCES)}` });
+        }
+        resources = r;
+      }
+      const dryRun = req.body?.dryRun === true;
+      const out = await syncSingleContact(siteId, req.params.contactId, { resources, dryRun });
+      if (out.reason === "slave") {
+        return res.status(409).json({ error: "Sito slave: sincronizzare il master", masterSiteId: out.masterSiteId });
+      }
+      if (!out.ok && out.reason) {
+        const [status, error] = SINGLE_SYNC_ERRORS[out.reason] || [500, out.reason];
+        return res.status(status).json({ error, reason: out.reason, ...(out.message ? { message: out.message } : {}) });
+      }
+      res.json(out);
     } catch (err) { next(err); }
   });
 

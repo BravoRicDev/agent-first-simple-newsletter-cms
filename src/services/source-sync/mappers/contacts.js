@@ -1,6 +1,7 @@
 import { query } from "../../../db.js";
 import { upsertByExternalId, findInternalId } from "../upsert.js";
 import { setCustomValues } from "../../custom-values.js";
+import { recordSync } from "../sync-state.js";
 
 async function ensureCustomFieldDef(siteId, fieldKey, objectKey = "contact") {
   const existing = (
@@ -307,12 +308,16 @@ export async function syncAll(ctx, onPage) {
   }
 }
 
-export async function syncForContacts(ctx, extIds) {
+export async function syncForContacts(ctx, extIds, opts = {}) {
   const { siteId, client, cfg, dryRun, addStat, log } = ctx;
+  const doNotes = opts.notes !== false;
+  const doTasks = opts.tasks !== false;
+  const origin = ctx.syncOrigin || "hunt";
 
   for (const extId of extIds) {
     // Note
-    try {
+    if (doNotes) try {
+      const errsBefore = ctx.stats?.contacts?.errors || 0;
       // sendLocationId:false — GET /contacts/{id}/notes rifiuta locationId
       // in query con 422 "property locationId should not exist" (il
       // contatto è già scoped dall'id nel path): verificato dal vivo su
@@ -320,6 +325,7 @@ export async function syncForContacts(ctx, extIds) {
       // silenzioso di TUTTA la sync di note/task (vedi catch sotto).
       const notesRes = await client.get(`/contacts/${extId}/notes`, {}, { sendLocationId: false });
       const notes = notesRes?.notes || notesRes || [];
+      if (ctx.noteCounts) ctx.noteCounts[extId] = notes.length;
       // Il contatto proprietario delle note è quello del loop (extId), NON un
       // campo "contactEmail" sul payload nota — non esiste su sorgente reale, quindi
       // era sempre vuoto: le note sincronizzate risultavano orfane (contact_id
@@ -363,16 +369,24 @@ export async function syncForContacts(ctx, extIds) {
           log(`note ${n.id}: ${err.message}`);
         }
       }
+      if (!dryRun) {
+        const failed = (ctx.stats?.contacts?.errors || 0) - errsBefore;
+        await recordSync({
+          siteId, sourceId: extId, resource: "notes", origin, count: notes.length,
+          error: failed > 0 ? `${failed} errori nel salvataggio delle note` : null,
+        });
+      }
     } catch (err) {
       // Prima non incrementava nessuno stat: un fallimento sistematico
       // (es. il 422 locationId sopra) restava invisibile nelle stats del
       // run, fetched===0 senza errors a segnalarlo.
       addStat("contacts", "errors", 1);
       log(`syncForContacts notes ${extId}: ${err.message}`);
+      if (!dryRun) await recordSync({ siteId, sourceId: extId, resource: "notes", origin, error: err.message });
     }
 
     // Tasks
-    try {
+    if (doTasks) try {
       // sendLocationId:false — stesso motivo di /notes sopra.
       const tasksRes = await client.get(`/contacts/${extId}/tasks`, {}, { sendLocationId: false });
       const tasks = tasksRes?.tasks || tasksRes || [];

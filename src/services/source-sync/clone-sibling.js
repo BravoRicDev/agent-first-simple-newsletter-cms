@@ -142,6 +142,20 @@ export async function cloneContactsFromSibling(ctx, siblingSiteId) {
     );
     addStat("contacts", "upserted", notesRes.rowCount);
 
+    // Tracking non fatale: un suo errore non deve bloccare la clonazione del resto.
+    await query(
+      `INSERT INTO contact_sync_state (site_id, contact_id, resource, synced_at, source, item_count)
+       SELECT $1, tc.id, s.resource, s.synced_at, 'clone-sibling', s.item_count
+       FROM contact_sync_state s
+       JOIN contacts mc ON mc.id = s.contact_id AND mc.source_id <> ''
+       JOIN contacts tc ON tc.site_id = $1 AND tc.source_id = mc.source_id
+       WHERE s.site_id = $2 AND s.resource = 'notes' AND s.synced_at IS NOT NULL
+       ON CONFLICT (contact_id, resource) DO UPDATE SET
+         synced_at = EXCLUDED.synced_at, source = EXCLUDED.source, item_count = EXCLUDED.item_count,
+         error = NULL, error_at = NULL`,
+      [siteId, siblingSiteId]
+    ).catch((err) => log(`cloneContactsFromSibling: tracking sync-state fallito: ${err.message}`));
+
     const tasksRes = await query(
       `INSERT INTO tasks (site_id, source_id, email, title, notes, due_at, status, created_at, reminder_date)
        SELECT $1, source_id, email, title, notes, due_at, status, created_at, reminder_date

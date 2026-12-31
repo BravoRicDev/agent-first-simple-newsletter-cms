@@ -5,6 +5,7 @@ import { loadConfig, createSourceClient, SourceBudgetError } from "./client.js";
 import * as contactsMapper from "./mappers/contacts.js";
 import { resolveSiblingSource, cloneContactsFromSibling, cloneCustomFieldsFromSibling, cloneCustomValuesFromSibling, cloneTagsFromSibling, clonePipelinesFromSibling, cloneCalendarsFromSibling, cloneFormsFromSibling, cloneSurveysFromSibling, cloneCampaignsFromSibling, cloneSourceWorkflowsFromSibling, cloneFunnelsFromSibling, cloneCommerceFromSibling } from "./clone-sibling.js";
 import { emitContactEvent } from "../events.js";
+import { CONTACT_REF_RE, resolveLocalContact, getContactNotesState } from "./sync-state.js";
 
 // ─────────────────────────────────────────────────────────────────────────
 // Orchestratore source-sync (docs/SOURCE_SYNC_PLAN.md).
@@ -379,6 +380,128 @@ export async function runSync(siteId, { resources = null, dryRun = false, mode =
       }
       lockClient.release();
     }
+  }
+}
+
+export const SINGLE_CONTACT_RESOURCES = ["contact", "notes", "tasks", "opportunities", "conversations", "appointments"];
+
+/**
+ * Sync forzato di UN contatto (note/task/opportunità/conversazioni/appuntamenti).
+ * Lock advisory per-contatto, distinto da quello site-wide di runSync: gli
+ * upsert sono idempotenti su (site_id, source_id), quindi può coesistere con
+ * un run in corso. Gli slave non chiamano mai il sorgente: reason "slave".
+ */
+export async function syncSingleContact(siteId, contactRef, { resources = null, dryRun = false } = {}) {
+  const cfg = await loadConfig(siteId);
+  if (!cfg || !cfg.enabled) return { ok: false, reason: "not_enabled" };
+  const ref = String(contactRef ?? "").trim();
+  if (!CONTACT_REF_RE.test(ref)) return { ok: false, reason: "invalid_contact_id" };
+
+  const sibling = await resolveSiblingSource(siteId, cfg);
+  if (sibling.skip) return { ok: false, reason: "master_disabled" };
+  if (sibling.cloneFrom) return { ok: false, reason: "slave", masterSiteId: sibling.cloneFrom };
+
+  const want = new Set(Array.isArray(resources) && resources.length ? resources : SINGLE_CONTACT_RESOURCES);
+  let row = await resolveLocalContact(siteId, ref);
+  if (row && !row.source_id) return { ok: false, reason: "not_linked" };
+  if (!row && /^\d+$/.test(ref)) return { ok: false, reason: "not_found" };
+  const extId = row ? row.source_id : ref;
+  const existed = !!row;
+
+  const lockKey = hashtext(`source-sync-contact:${siteId}:${extId}`);
+  const lockClient = await getClient();
+  let locked = false;
+  try {
+    const lockRes = await lockClient.query("SELECT pg_try_advisory_lock($1) AS locked", [lockKey]);
+    if (!lockRes.rows[0]?.locked) return { ok: false, reason: "already_running" };
+    locked = true;
+
+    const startedAt = Date.now();
+    const client = createSourceClient(cfg);
+    let budgetErr = null;
+    const rawGet = client.get.bind(client);
+    client.get = async (...a) => {
+      try {
+        return await rawGet(...a);
+      } catch (e) {
+        if (e instanceof SourceBudgetError) budgetErr = e;
+        throw e;
+      }
+    };
+    const ctx = makeCtx(siteId, cfg, client, { dryRun });
+    ctx.syncOrigin = "forced";
+    ctx.noteCounts = {};
+    ctx.knownContacts = new Set(row ? [row.source_id] : []);
+    const errors = [];
+
+    const notesBefore = new Set(
+      row
+        ? (await query("SELECT source_id FROM contact_notes WHERE site_id = $1 AND contact_id = $2 AND source_id <> ''", [siteId, row.id])).rows.map((r) => r.source_id)
+        : []
+    );
+
+    if (!existed || want.has("contact")) {
+      const fetched = await contactsMapper.fetchSingle(ctx, extId);
+      if (budgetErr) return { ok: false, reason: "budget_exhausted", message: budgetErr.message };
+      if (!fetched && !existed) return { ok: false, reason: "not_found" };
+      if (!fetched) errors.push({ resource: "contact", error: "fetch del contatto dal sorgente fallito" });
+      row = await resolveLocalContact(siteId, extId);
+      if (!row) return { ok: false, reason: "not_found" };
+    }
+
+    const mappers = await loadMappers();
+    const step = async (name, fn) => {
+      try {
+        await fn();
+      } catch (e) {
+        errors.push({ resource: name, error: e.message });
+      }
+    };
+    if (want.has("notes") || want.has("tasks")) {
+      await step("notes/tasks", () => contactsMapper.syncForContacts(ctx, [extId], { notes: want.has("notes"), tasks: want.has("tasks") }));
+    }
+    if (want.has("opportunities") && typeof mappers.opportunities?.syncForContacts === "function") {
+      await step("opportunities", () => mappers.opportunities.syncForContacts(ctx, [extId]));
+    }
+    if (want.has("conversations") && typeof mappers.conversations?.syncForContacts === "function") {
+      await step("conversations", () => mappers.conversations.syncForContacts(ctx, [extId]));
+    }
+    if (want.has("appointments") && typeof mappers.calendars?.syncAppointmentsForContacts === "function") {
+      await step("appointments", () => mappers.calendars.syncAppointmentsForContacts(ctx, [extId]));
+    }
+    if (budgetErr) return { ok: false, reason: "budget_exhausted", message: budgetErr.message };
+
+    const result = {
+      ok: true,
+      siteId,
+      dryRun,
+      contact: { id: row.id, sourceId: extId, action: existed ? "synced" : "created" },
+      stats: ctx.stats,
+      durationMs: Date.now() - startedAt,
+    };
+    if (want.has("notes")) {
+      const state = await getContactNotesState(siteId, row.id);
+      const notesAfter = dryRun
+        ? notesBefore
+        : new Set((await query("SELECT source_id FROM contact_notes WHERE site_id = $1 AND contact_id = $2 AND source_id <> ''", [siteId, row.id])).rows.map((r) => r.source_id));
+      const newSourceIds = [...notesAfter].filter((id) => !notesBefore.has(id));
+      result.notes = { fetched: ctx.noteCounts[extId] ?? null, inserted: newSourceIds.length, newSourceIds, ...state };
+      if (ctx.noteCounts[extId] === undefined || (!dryRun && state.error)) {
+        errors.push({ resource: "notes", error: state.error || "GET note dal sorgente fallito" });
+      }
+    }
+    result.errors = errors;
+    result.ok = errors.length === 0;
+    return result;
+  } finally {
+    if (locked) {
+      try {
+        await lockClient.query("SELECT pg_advisory_unlock($1)", [lockKey]);
+      } catch (err) {
+        logger.error(`source-sync: unlock contatto fallito (site ${siteId}): ${err.message}`);
+      }
+    }
+    lockClient.release();
   }
 }
 

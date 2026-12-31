@@ -3,6 +3,7 @@ import { emitContactEvent } from "./events.js";
 import { getExternalId, findByAnyId, publicId } from "./external-ids.js";
 import { getCustomValues, setCustomValues, mergeCustomValues } from "./custom-values.js";
 import { logger } from "./logger.js";
+import { recordSync } from "./source-sync/sync-state.js";
 import { recordComparison, isPassthroughActive, compareGhlSubset } from "./ghl-parity.js";
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -766,6 +767,7 @@ async function refreshContactNotesOnDemand(siteId, contact) {
       });
     }
     await query("UPDATE contacts SET notes_synced_at = NOW() WHERE id = $1", [contact.id]);
+    await recordSync({ siteId, sourceId: contact.source_id, resource: "notes", origin: "on-demand", count: notes.length });
     return notes.length > 0;
   } catch (err) {
     logger.error(`getContactNotes: sync on-demand fallito per contatto ${contact.id}: ${err.message}`);
@@ -774,6 +776,7 @@ async function refreshContactNotesOnDemand(siteId, contact) {
     // ritentare la chiamata ad OGNI richiesta della scheda, vanificando il
     // throttle e continuando a consumare budget/tempo di risposta per niente.
     await query("UPDATE contacts SET notes_synced_at = NOW() WHERE id = $1", [contact.id]).catch(() => {});
+    await recordSync({ siteId, sourceId: contact.source_id, resource: "notes", origin: "on-demand", error: err.message });
     return false;
   }
 }
@@ -893,6 +896,25 @@ export async function createContactNote(siteId, contactExternalId, data = {}) {
   )).rows[0];
 
   return serializeNote(row);
+}
+
+/** Nota singola del contatto (GHL: GET /contacts/{contactId}/notes/{id}). */
+export async function getContactNote(siteId, contactExternalId, noteExternalId) {
+  const contact = await findByAnyId("contacts", siteId, contactExternalId);
+  if (!contact || contact.site_id !== siteId) {
+    const err = new Error("Contatto non trovato");
+    err.status = 404;
+    throw err;
+  }
+
+  const note = await findByAnyId("contact_notes", siteId, noteExternalId);
+  if (!note || note.contact_id !== contact.id) {
+    const err = new Error("Nota non trovata");
+    err.status = 404;
+    throw err;
+  }
+
+  return serializeNote(note);
 }
 
 export async function updateContactNote(siteId, contactExternalId, noteExternalId, data = {}) {
