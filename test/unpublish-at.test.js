@@ -102,7 +102,7 @@ describe("unpublish_at end-to-end", () => {
     assert.equal(new Date(row.unpublish_at).getTime(), pastSec.getTime());
   });
 
-  test("5. live serving: 200 before expiry, 302 after expiry", async () => {
+  test("5. live serving: 200 before expiry, 404 after expiry", async () => {
     const page = await makeStandalone();
     let r = await httpReq(app.baseUrl, page.url_path, { host: domain });
     assert.equal(r.status, 200, r.text);
@@ -110,7 +110,7 @@ describe("unpublish_at end-to-end", () => {
 
     await expire(page.id);
     r = await httpReq(app.baseUrl, page.url_path, { host: domain });
-    assert.equal(r.status, 302, `expected 302, got ${r.status}`);
+    assert.equal(r.status, 404, `expected 404, got ${r.status}`);
   });
 
   test("6. publish-toggle to true clears expired unpublish_at", async () => {
@@ -179,6 +179,6 @@ describe("unpublish_at end-to-end", () => {
     assert.equal(row.published, false);
     assert.equal(row.unpublish_at, null);
     const r = await httpReq(app.baseUrl, page.url_path, { host: domain });
-    assert.equal(r.status, 302);
+    assert.equal(r.status, 404);
   });
 });

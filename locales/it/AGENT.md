@@ -512,7 +512,7 @@ quando Express è in manutenzione. Zero downtime garantito.
 4. Pagine NON pubblicate → nessun file statico.
 5. Se Express è GIU':
    - Pagine esistenti → servite dallo statico (OK)
-   - Pagine inesistenti → servita la homepage (404.html uguale al sito)
+   - Pagine inesistenti → servita la homepage con status 5xx (senza CMS non si può sapere se esistono)
    - Il Caddy Gestito va su per conto suo, non dipende dal CMS
 6. I media (immagini/video) sono su `/media/{siteId}/{file}` e funzionano
    identici sia da Express che dal Caddy. Caddy è PIU' VELOCE per i media.

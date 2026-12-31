@@ -409,7 +409,7 @@ async function start() {
 
   app.use((req, res) => {
     if (req.path.startsWith("/api")) return res.status(404).json({ error: "Endpoint non trovato" });
-    res.redirect("/");
+    res.status(404).render("errors/not-found", { layout: false });
   });
 
   app.use((err, req, res, _next) => {

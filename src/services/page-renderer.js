@@ -842,12 +842,16 @@ function utmLinkForwardScript() {
 
 // Punto d'ingresso per QUALUNQUE pagina servita a un browser (live, export
 // statico, preview admin, risposta API agente): fa expandSnippets() e poi
-// appende lo script sopra. newsletter.js continua a usare expandSnippets()
+// inserisce lo script sopra prima di </body> (in coda per i frammenti senza
+// </body>). newsletter.js continua a usare expandSnippets()
 // direttamente, senza passare da qui.
 export async function expandPageContent(siteId, html) {
   let result = await expandSnippets(siteId, html);
   result = await expandSearch(siteId, result);
   result = await rewriteImagesForSite(siteId, result);
-  result += utmLinkForwardScript();
-  return result;
+  // Solo il </body> di chiusura del documento: uno dentro una stringa JS o un
+  // srcdoc non è seguito dalla fine del documento e non va toccato.
+  const bodyEnd = result.search(/<\/body\s*>\s*(?:<\/html\s*>\s*)?$/i);
+  if (bodyEnd === -1) return result + utmLinkForwardScript();
+  return result.slice(0, bodyEnd) + utmLinkForwardScript() + "\n" + result.slice(bodyEnd);
 }

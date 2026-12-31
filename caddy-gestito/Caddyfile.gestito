@@ -1,3 +1,16 @@
+{
+    # Davanti a questo Caddy c'è il proxy SSL esterno (rete edge_net), che
+    # riscrive X-Forwarded-For con l'IP reale del visitatore. Senza
+    # trusted_proxies l'header veniva sostituito con l'IP del proxy e i limiti
+    # per-IP del CMS (form, login) erano condivisi da tutti i visitatori.
+    # strict = si legge X-Forwarded-For da destra: valori inventati dal client
+    # non contano. Sottorete diversa: impostare EDGE_PROXY_CIDR.
+    servers {
+        trusted_proxies static {$EDGE_PROXY_CIDR:172.18.0.0/16}
+        trusted_proxies_strict
+    }
+}
+
 :8080 {
     handle_path /media/* {
         root * /app/media
@@ -21,15 +34,17 @@
             # aggiornato (vedi ticket di recupero pixel).
             header Cache-Control "no-cache"
         }
-        reverse_proxy gestione-siti:3000
+        # Un solo valore (l'IP reale): il CMS usa "trust proxy" = 1 hop.
+        reverse_proxy gestione-siti:3000 {
+            header_up X-Forwarded-For {client_ip}
+        }
     }
 
     handle_errors {
         @backend_down expression {http.error.status_code} >= 502
         handle @backend_down {
             root * /app/static/{host}
-            try_files /404.html
-            rewrite * /404.html
+            rewrite * /index.html
             file_server
         }
     }

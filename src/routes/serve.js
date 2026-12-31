@@ -15,6 +15,7 @@ import {
 import { getCanonicalBaseUrl } from "../services/urls.js";
 import { createApiToken, listApiTokens, revokeApiToken } from "../services/api-tokens.js";
 import { stripAllComments } from "../services/comment-strip.js";
+import { build404Html } from "../services/static-export.js";
 import { getFeedLinkTags, injectFeedLinks } from "../services/feed.js";
 import config from "../config.js";
 
@@ -228,7 +229,7 @@ router.get("/llms.txt", resolveSite, async (req, res, next) => {
 });
 
 // Catch-all del sito pubblico: risolve qualunque path come pagina del sito
-// (o redirect alla home se non esiste), quindi NON restituisce mai il
+// (o 404 se non esiste), quindi NON restituisce mai il
 // controllo con next() a chi viene dopo. Sta su un router separato,
 // montato per ultimo in index.js dopo tutte le altre route: montato
 // insieme alle route specifiche qui sopra inghiottiva ogni GET pubblica
@@ -337,7 +338,12 @@ publicCatchAllRouter.get("/*", publicLimiter, resolveSite, async (req, res, next
           layout: false,
         });
       }
-      return res.redirect("/");
+      // Pagina inesistente: 404 vero (prima 302 alla home = soft-404). Mai in
+      // cache: la pagina può essere pubblicata un attimo dopo.
+      res.setHeader("Cache-Control", "no-cache");
+      // File mancanti (/favicon.ico, immagini, ...): niente pagina HTML.
+      if (/\.(?!html?$)[a-z0-9]{2,5}$/i.test(urlPath)) return res.status(404).type("text/plain").send("Not found");
+      return res.status(404).send(await build404Html(siteId));
     }
 
     const page = result.rows[0];

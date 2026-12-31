@@ -511,7 +511,7 @@ when Express is under maintenance. Zero downtime guaranteed.
 4. UNpublished pages → no static file.
 5. If Express is DOWN:
    - Existing pages → served from static (OK)
-   - Non-existent pages → homepage served (404.html same as the site)
+   - Non-existent pages → homepage served with a 5xx status (without the CMS we cannot tell whether they exist)
    - Managed Caddy runs on its own, doesn't depend on the CMS
 6. Media (images/video) live at `/media/{siteId}/{file}` and work
    identically from both Express and Caddy. Caddy is FASTER for media.

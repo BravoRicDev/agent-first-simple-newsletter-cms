@@ -27,7 +27,7 @@ describe("feed autodiscovery on live public pages", () => {
     await makePage(site.id, { url_path: "/home-x", content: HTML, extra: { layout_mode: "standalone" } });
     const r = await httpReq(app.baseUrl, "/home-x", { host: domain });
     assert.equal(r.status, 200);
-    assert.ok(r.text.includes("<body>x</body>"));
+    assert.ok(r.text.includes("<body>x"));
     assert.ok(!r.text.includes("rss+xml"));
   });
 

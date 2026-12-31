@@ -241,68 +241,26 @@ export async function generateSeoFiles(siteId, baseUrl) {
   }
 }
 
+// Pagina "non trovata" del sito, usata sia dall'export (404.html) sia dal live
+// (serve.js). Era una copia della homepage: con status 404 il visitatore vedeva
+// la home senza capire che l'indirizzo era sbagliato. null = sito inesistente.
+export async function build404Html(siteId) {
+  const site = (await query("SELECT id, name FROM sites WHERE id = $1", [siteId])).rows[0];
+  if (!site) return null;
+  const html = await ejs.renderFile(path.join(VIEWS_DIR, "errors", "not-found.ejs"), { siteName: site.name });
+  const trackingLocals = { ...(await getSiteThemeVars(siteId)), ...(await getEffectiveTrackingConfig(siteId, null)) };
+  // Stesso strip dei commenti e stesso tracking (GA4/banner) delle altre pagine.
+  return stripAllComments(injectTrackingIntoStandalone(html, await renderTrackingBlocks(trackingLocals)));
+}
+
 export async function generate404Page(siteId) {
   try {
-    const site = (await query("SELECT id, homepage_path, layout_template FROM sites WHERE id = $1", [siteId])).rows[0];
-    if (!site) return { ok: false, error: "Sito non trovato" };
-    const layoutName = resolveLayoutName(site.layout_template);
-    const themeVars = { ...(await getSiteThemeVars(siteId)) };
-
-    const targetPath = site.homepage_path || "/";
-    const pages = (await query(
-      `SELECT p.id, p.url_path, p.title, p.content, p.layout_mode,
-              COALESCE(s.meta_title, p.title) AS meta_title,
-              COALESCE(s.meta_description, '') AS meta_description,
-              s.canonical_url, s.og_image, s.schema_type, s.schema_json
-       FROM pages p
-       LEFT JOIN page_seo s ON s.page_id = p.id
-       WHERE p.site_id = $1 AND p.url_path = $2 AND p.published = true AND (p.unpublish_at IS NULL OR p.unpublish_at > NOW())`,
-      [siteId, targetPath]
-    )).rows;
-
-    if (pages.length === 0) return { ok: false, error: "Homepage page not found" };
-
-    const page = pages[0];
-    const html = await expandPageContent(siteId, page.content || "");
-    // Usa override tracking della pagina di base (homepage) per la 404
-    const effectiveTracking = await getEffectiveTrackingConfig(siteId, page.id);
-    const trackingLocals = { ...themeVars, ...effectiveTracking };
-
-    // La pagina 404 non deve MAI essere indicizzata, indipendentemente da
-    // cosa dice page_seo per il contenuto che ne ha ispirato il markup
-    // (riusa il layout/testo dell'homepage come base visiva, ma è pur
-    // sempre una pagina d'errore).
-    let finalHtml;
-    if (page.layout_mode === "wrapped") {
-      const layoutTemplate = path.join(VIEWS_DIR, "layouts", `${layoutName}.ejs`);
-      const baseUrl = await getCanonicalBaseUrl(siteId);
-      const siteSeo = await getSiteSeoConfig(siteId);
-      const seoLocals = buildSeoLocals(page, "/404", { baseUrl, siteSeo, brandName: themeVars.brandName, isHomepage: false });
-      finalHtml = await ejs.renderFile(layoutTemplate, {
-        ...trackingLocals,
-        title: page.title || "",
-        content: html,
-        ...seoLocals,
-        noindex: true,
-        webpageJsonLd: null,
-        layout: false,
-        cache: false,
-      });
-    } else {
-      // La pagina 404 standalone: noindex forzato (mai indicizzabile) ma
-      // nessun altro tag SEO (è una pagina d'errore, non un contenuto).
-      // Il tracking invece sì: la 404 wrapped passa dal layout che include
-      // i partial, quindi anche la standalone deve avere GA4/banner.
-      finalHtml = injectSeoIntoStandalone(html, { noindex: true });
-      finalHtml = injectTrackingIntoStandalone(finalHtml, await renderTrackingBlocks(trackingLocals));
-    }
+    const finalHtml = await build404Html(siteId);
+    if (!finalHtml) return { ok: false, error: "Sito non trovato" };
 
     const dir = getSiteStaticDir(siteId);
     const filePath = path.join(dir, "404.html");
     ensureDir(dir);
-    // RIMUOVI TUTTI I COMMENTI (HTML + JS + CSS) dalla pagina 404 prima di
-    // salvare — stesso strip del live.
-    finalHtml = stripAllComments(finalHtml);
     fs.writeFileSync(filePath, finalHtml, "utf-8");
 
     return { ok: true, path: filePath };
