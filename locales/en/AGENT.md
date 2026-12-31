@@ -896,7 +896,13 @@ captcha_replayed`.
   `await cmsCaptcha.token("/forms/SITE/SLUG")` (single use, one per submission).
 - It makes bulk automated submissions expensive; it does not stop a bot that
   drives a real browser or computes the solution, nor a human. It does not
-  cover `/newsletter/{siteId}/subscribe`, quizzes and bookings.
+  cover quizzes and bookings.
+- If the form subscribes to the newsletter (`newsletter_optin_key`), a solution
+  is also required on that site's `POST /newsletter/{siteId}/subscribe` (same
+  `403`s): same tag with `data-endpoint="/newsletter/SITE/subscribe"`, or
+  `await cmsCaptcha.token("/newsletter/SITE/subscribe")`. An external server
+  uses `POST /api/agent/sites/{siteId}/newsletter/subscribers`. Without such a
+  form the route is unchanged.
 
 ## LONG-LIVED API TOKENS (for n8n/automations)
 

@@ -120,4 +120,25 @@ describe("calls: disponibilità, prenotazione, sicurezza slot", () => {
     const rows = (await query("SELECT 1 FROM calls WHERE site_id = $1 AND email = 'bot@example.test'", [site.id])).rows;
     assert.equal(rows.length, 0);
   });
+
+  test("link di annullamento: /book/cancel/:token non è catturato da /book/:siteId/:calendarSlug", async () => {
+    const slots = await computeAvailableSlots(site.id, { days: 6 });
+    const booked = await bookCall(site.id, { email: "annulla@example.test", start: slots[slots.length - 1].start, durationMinutes: 30, notify: false });
+    assert.equal(booked.ok, true);
+    const row = async () => (await query("SELECT booking_token, status FROM calls WHERE site_id = $1 AND email = 'annulla@example.test'", [site.id])).rows[0];
+    const url = `${baseUrl}/book/cancel/${(await row()).booking_token}`;
+
+    const page = await fetch(url);
+    assert.equal(page.status, 200);
+    assert.match(await page.text(), /Annullare la chiamata/);
+    assert.equal((await row()).status, "programmata", "la sola apertura del link non annulla");
+
+    const done = await fetch(url, { method: "POST" });
+    assert.equal(done.status, 200);
+    assert.match(await done.text(), /La chiamata è stata annullata/);
+    assert.equal((await row()).status, "annullata");
+
+    const again = await fetch(url, { method: "POST" });
+    assert.match(await again.text(), /Link non valido/);
+  });
 });

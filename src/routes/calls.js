@@ -248,6 +248,20 @@ router.get("/book/:siteId/:calendarSlug/slots", async (req, res, next) => {
   } catch (err) { next(err); }
 });
 
+// Prima di /book/:siteId/:calendarSlug, che altrimenti cattura questi URL.
+router.get("/book/cancel/:token", async (req, res, next) => {
+  try {
+    res.render("book/cancel", { token: req.params.token, layout: false });
+  } catch (err) { next(err); }
+});
+
+router.post("/book/cancel/:token", async (req, res, next) => {
+  try {
+    const cancelled = await cancelCallByToken(req.params.token);
+    res.render("book/cancelled", { cancelled, layout: false });
+  } catch (err) { next(err); }
+});
+
 router.get("/book/:siteId/:calendarSlug", async (req, res, next) => {
   try {
     const siteId = parseInt(req.params.siteId, 10);
@@ -331,18 +345,5 @@ async function handleBooking(req, res) {
 
 router.post("/book/:siteId", bookLimiter, resolveSite, handleBooking);
 router.post("/book/:siteId/:calendarSlug", bookLimiter, resolveSite, handleBooking);
-
-router.get("/book/cancel/:token", async (req, res, next) => {
-  try {
-    res.render("book/cancel", { token: req.params.token, layout: false });
-  } catch (err) { next(err); }
-});
-
-router.post("/book/cancel/:token", async (req, res, next) => {
-  try {
-    const cancelled = await cancelCallByToken(req.params.token);
-    res.render("book/cancelled", { cancelled, layout: false });
-  } catch (err) { next(err); }
-});
 
 export default router;

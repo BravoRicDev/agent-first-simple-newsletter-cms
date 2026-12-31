@@ -50,5 +50,5 @@
 </div>
 
 <p style="font-size:13px;color:#999;margin-top:20px;">
-  Iscrizione pubblica: <code>POST <%= baseUrl %>/newsletter/<%= siteId %>/subscribe</code> (campo <code>email</code>, honeypot <code>website</code> opzionale, stesso pattern dei form).
+  Iscrizione pubblica: <code>POST <%= baseUrl %>/newsletter/<%= siteId %>/subscribe</code> (campo <code>email</code>, honeypot <code>website</code> opzionale, stesso pattern dei form). Se un form del sito con captcha attivo iscrive alla newsletter, il captcha vale anche qui: aggiungi <code>&lt;script src="/captcha/client.js" data-endpoint="/newsletter/<%= siteId %>/subscribe" data-form="#id-del-form" defer&gt;&lt;/script&gt;</code>.
 </p>

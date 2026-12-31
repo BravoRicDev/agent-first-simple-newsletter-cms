@@ -251,7 +251,7 @@ async function start() {
   // Session ID per statistiche page views
   app.use((req, res, next) => {
     // Il captcha dei form non deve lasciare cookie a chi visita una pagina statica.
-    if (req.path.startsWith("/captcha/") || /^\/forms\/[^/]+\/[^/]+\/challenge$/.test(req.path)) return next();
+    if (req.path.startsWith("/captcha/") || /^\/(forms\/[^/]+\/[^/]+|newsletter\/[^/]+\/subscribe)\/challenge$/.test(req.path)) return next();
     if (!req.cookies?.session_id) {
       const sessionId = crypto.randomUUID();
       res.cookie("session_id", sessionId, { maxAge: 30 * 24 * 3600000, httpOnly: true, sameSite: "lax", secure: config.nodeEnv === "production" });
@@ -384,7 +384,8 @@ async function start() {
   app.use(gettingStartedRoutes);
   app.use(templatesAdminRoutes);
   app.use(analyticsRoutes);
-  app.use("/newsletter/:siteId/subscribe", newsletterSubscribeLimiter, newsletterSubscribeAccountLimiter);
+  // post e non use: la GET .../subscribe/challenge ha il suo limite.
+  app.post("/newsletter/:siteId/subscribe", newsletterSubscribeLimiter, newsletterSubscribeAccountLimiter);
   app.use(newsletterRoutes);
   app.use(mcpRoutes);
   app.use(trackingRoutes);

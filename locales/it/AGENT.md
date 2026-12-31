@@ -903,7 +903,13 @@ captcha_replayed`.
   `await cmsCaptcha.token("/forms/SITO/SLUG")` (monouso, uno per invio).
 - Rende costosi gli invii automatici di massa; non ferma un bot che usa un
   browser vero o che calcola la soluzione, né una persona. Non copre
-  `/newsletter/{siteId}/subscribe`, quiz e prenotazioni.
+  quiz e prenotazioni.
+- Se il form iscrive alla newsletter (`newsletter_optin_key`), la soluzione
+  diventa obbligatoria anche su `POST /newsletter/{siteId}/subscribe` di quel
+  sito (stessi `403`): stesso tag con `data-endpoint="/newsletter/SITO/subscribe"`,
+  oppure `await cmsCaptcha.token("/newsletter/SITO/subscribe")`. Un server
+  esterno usa `POST /api/agent/sites/{siteId}/newsletter/subscribers`. Senza
+  form così, la rotta resta com'era.
 
 ## TOKEN API DI LUNGA DURATA (per n8n/automazioni)
 

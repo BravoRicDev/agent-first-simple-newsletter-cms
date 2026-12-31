@@ -1,4 +1,5 @@
 import { Router } from "express";
+import rateLimit from "express-rate-limit";
 import nodemailer from "nodemailer";
 import { query } from "../db.js";
 import { requireAuth } from "../middleware/auth.js";
@@ -11,6 +12,7 @@ import { logger } from "../services/logger.js";
 import { EMAIL_TEMPLATE_KINDS, listEmailTemplates, setEmailTemplate, deleteEmailTemplate } from "../services/email-templates.js";
 import { listTags } from "../services/contacts.js";
 import { sendMetaCapiEvent, sendOpenAiAdsEvent, isMarketingConsentGranted } from "../services/tracking.js";
+import { CAPTCHA_FIELD, createChallenge, verifySolution } from "../services/form-captcha.js";
 
 const router = Router();
 
@@ -629,6 +631,36 @@ router.post("/admin/newsletter/sequences/:id/delete", requireAuth, authorize("ne
 
 // ── Public ─────────────────────────────────────────────────────────────────
 
+// Il captcha è una scelta del singolo form: qui diventa obbligatorio solo se il
+// sito ha un form con captcha attivo che iscrive alla newsletter, altrimenti
+// questa strada sarebbe il modo per aggirarlo. Senza form così, nulla cambia.
+const SUBSCRIBE_CAPTCHA_ID = "newsletter/subscribe";
+
+async function subscribeNeedsCaptcha(siteId) {
+  return (await query(
+    "SELECT 1 FROM forms WHERE site_id = $1 AND captcha AND newsletter_optin_key <> '' LIMIT 1",
+    [siteId]
+  )).rows.length > 0;
+}
+
+const challengeLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 30,
+  message: (req, res) => ({ error: res.locals.t("api.forms.tooManyAttempts") }),
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+
+// Stesso contratto di /forms/:siteId/:formSlug/challenge (public/captcha/client.js).
+router.get("/newsletter/:siteId/subscribe/challenge", challengeLimiter, async (req, res, next) => {
+  try {
+    const siteId = parseInt(req.params.siteId, 10);
+    res.set("Cache-Control", "no-store");
+    if (!(await subscribeNeedsCaptcha(siteId))) return res.json({ enabled: false });
+    res.json({ enabled: true, ...createChallenge(siteId, SUBSCRIBE_CAPTCHA_ID) });
+  } catch (err) { next(err); }
+});
+
 router.post("/newsletter/:siteId/subscribe", async (req, res, next) => {
   try {
     const siteId = parseInt(req.params.siteId, 10);
@@ -648,6 +680,14 @@ router.post("/newsletter/:siteId/subscribe", async (req, res, next) => {
 
     const emailConfig = await getSiteEmailConfig(siteId);
     if (!emailConfig) return res.status(400).json({ error: res.locals.t("api.newsletter.notAvailableForSite") });
+
+    if (await subscribeNeedsCaptcha(siteId)) {
+      const reason = await verifySolution(siteId, SUBSCRIBE_CAPTCHA_ID, req.body[CAPTCHA_FIELD]);
+      if (reason) {
+        logger.warn(`Newsletter: iscrizione rifiutata dal captcha (site=${siteId}, motivo=${reason}, ip=${req.ip})`);
+        return res.status(403).json({ error: res.locals.t("api.forms.captchaFailed"), code: `captcha_${reason}` });
+      }
+    }
 
     const result = await subscribeEmail(siteId, email);
     if (result.blocked) {
