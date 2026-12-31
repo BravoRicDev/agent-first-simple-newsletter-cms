@@ -85,6 +85,16 @@
   </div>
 
   <div class="form-group" style="margin-top:24px;">
+    <label style="display:flex;align-items:center;gap:8px;">
+      <input type="checkbox" name="captcha" value="1" <%= form && form.captcha ? 'checked' : '' %>>
+      Captcha anti-spam (invisibile)
+    </label>
+    <div style="font-size:12px;color:#666;margin-top:3px;">
+      Vale solo per questo form. Il browser risolve da solo un piccolo calcolo prima dell'invio: niente immagini, cookie o servizi esterni. Con il tag <code>{{form:slug}}</code> non serve altro. Se il form è scritto a mano nella pagina, aggiungi prima <code>&lt;script src="/captcha/client.js" data-endpoint="/forms/<%= siteId %>/<%= form ? form.slug : 'slug' %>" data-form="#id-del-form" defer&gt;&lt;/script&gt;</code>, altrimenti gli invii vengono rifiutati.
+    </div>
+  </div>
+
+  <div class="form-group" style="margin-top:24px;">
     <label>Tag contatto / sequenza (opzionale)</label>
     <select name="newsletter_tag_key" id="newsletter_tag_select" style="margin-bottom:8px;">
       <option value="">Nessuno</option>

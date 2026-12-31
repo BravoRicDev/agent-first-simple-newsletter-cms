@@ -12,6 +12,8 @@ import { searchSubmissions, extractEmailFromFields, upsertContact, addContactTag
 import { subscribeEmail } from "../services/newsletter.js";
 import { sendMetaCapiEvent, sendOpenAiAdsEvent, isMarketingConsentGranted } from "../services/tracking.js";
 import { logger } from "../services/logger.js";
+import { CAPTCHA_FIELD, createChallenge, verifySolution } from "../services/form-captcha.js";
+import { exportPublishedPages } from "../services/static-export.js";
 import { translate } from "../middleware/i18n.js";
 import config from "../config.js";
 
@@ -133,6 +135,14 @@ const formLimiter = rateLimit({
   max: 5,
   // Funzione (non oggetto statico): express-rate-limit la valuta per ogni
   // richiesta, quindi res.locals.t (impostato da i18nMiddleware) è disponibile.
+  message: (req, res) => ({ error: res.locals.t("api.forms.tooManyAttempts") }),
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+
+const challengeLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 30,
   message: (req, res) => ({ error: res.locals.t("api.forms.tooManyAttempts") }),
   standardHeaders: true,
   legacyHeaders: false,
@@ -297,13 +307,14 @@ router.post("/admin/forms", requireAuth, authorize("forms", "create"), async (re
     const newsletterTagValue = sanitizeTagValue(req.body.newsletter_tag_value);
     const redirectUrl = sanitizeRedirect(req.body.redirect_url, req);
     const newsletterAutoConfirm = req.body.newsletter_auto_confirm === "1" || req.body.newsletter_auto_confirm === "on" || req.body.newsletter_auto_confirm === true;
+    const captcha = req.body.captcha === "1" || req.body.captcha === "on" || req.body.captcha === true;
 
     // "new"/"search" collidono con le route statiche /admin/forms/new e
     // /admin/forms/search — non raggiungibili in modifica se usati come slug.
     const RESERVED_SLUGS = new Set(["new", "search"]);
     if (!slug || !name || RESERVED_SLUGS.has(slug)) {
       return res.status(400).render("admin/forms/builder", {
-        form: { name, slug, submit_label: submitLabel, success_message: successMessage, fields, newsletter_optin_key: newsletterOptinKey, newsletter_tag_key: newsletterTagKey, newsletter_tag_value: newsletterTagValue, redirect_url: redirectUrl, newsletter_auto_confirm: newsletterAutoConfirm },
+        form: { name, slug, submit_label: submitLabel, success_message: successMessage, fields, newsletter_optin_key: newsletterOptinKey, newsletter_tag_key: newsletterTagKey, newsletter_tag_value: newsletterTagValue, redirect_url: redirectUrl, newsletter_auto_confirm: newsletterAutoConfirm, captcha },
         siteId, sites, isSuperadmin,
         error: RESERVED_SLUGS.has(slug) ? `Lo slug "${slug}" è riservato, scegline un altro.` : "Nome e slug sono obbligatori.",
       });
@@ -311,14 +322,14 @@ router.post("/admin/forms", requireAuth, authorize("forms", "create"), async (re
 
     try {
       await query(
-        `INSERT INTO forms (site_id, slug, name, submit_label, success_message, fields, newsletter_optin_key, newsletter_tag_key, newsletter_tag_value, redirect_url, newsletter_auto_confirm)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
-        [siteId, slug, name, submitLabel, successMessage, JSON.stringify(fields), newsletterOptinKey, newsletterTagKey, newsletterTagValue, redirectUrl, newsletterAutoConfirm]
+        `INSERT INTO forms (site_id, slug, name, submit_label, success_message, fields, newsletter_optin_key, newsletter_tag_key, newsletter_tag_value, redirect_url, newsletter_auto_confirm, captcha)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+        [siteId, slug, name, submitLabel, successMessage, JSON.stringify(fields), newsletterOptinKey, newsletterTagKey, newsletterTagValue, redirectUrl, newsletterAutoConfirm, captcha]
       );
     } catch (err) {
       if (err.code === "23505") {
         return res.status(400).render("admin/forms/builder", {
-          form: { name, slug, submit_label: submitLabel, success_message: successMessage, fields, newsletter_optin_key: newsletterOptinKey, newsletter_tag_key: newsletterTagKey, newsletter_tag_value: newsletterTagValue, redirect_url: redirectUrl, newsletter_auto_confirm: newsletterAutoConfirm },
+          form: { name, slug, submit_label: submitLabel, success_message: successMessage, fields, newsletter_optin_key: newsletterOptinKey, newsletter_tag_key: newsletterTagKey, newsletter_tag_value: newsletterTagValue, redirect_url: redirectUrl, newsletter_auto_confirm: newsletterAutoConfirm, captcha },
           siteId, sites, isSuperadmin, error: `Esiste già un form con slug "${slug}" su questo sito.`,
         });
       }
@@ -350,7 +361,7 @@ router.post("/admin/forms/:slug", requireAuth, authorize("forms", "update"), asy
     const siteId = isSuperadmin && req.body.site_id ? parseInt(req.body.site_id, 10) : req.user.site_id;
     if (!siteId) return res.status(400).render("error", { message: res.locals.t("api.common.siteNotSpecified") });
 
-    const existing = await query("SELECT id FROM forms WHERE site_id = $1 AND slug = $2", [siteId, req.params.slug]);
+    const existing = await query("SELECT id, captcha FROM forms WHERE site_id = $1 AND slug = $2", [siteId, req.params.slug]);
     if (existing.rows.length === 0) return res.status(404).render("error", { message: "Form non trovato" });
 
     const name = String(req.body.name || "").trim().slice(0, 255);
@@ -362,19 +373,23 @@ router.post("/admin/forms/:slug", requireAuth, authorize("forms", "update"), asy
     const newsletterTagValue = sanitizeTagValue(req.body.newsletter_tag_value);
     const redirectUrl = sanitizeRedirect(req.body.redirect_url, req);
     const newsletterAutoConfirm = req.body.newsletter_auto_confirm === "1" || req.body.newsletter_auto_confirm === "on" || req.body.newsletter_auto_confirm === true;
+    const captcha = req.body.captcha === "1" || req.body.captcha === "on" || req.body.captcha === true;
 
     if (!name) {
       return res.status(400).render("admin/forms/builder", {
-        form: { name, slug: req.params.slug, submit_label: submitLabel, success_message: successMessage, fields, newsletter_optin_key: newsletterOptinKey, newsletter_tag_key: newsletterTagKey, newsletter_tag_value: newsletterTagValue, redirect_url: redirectUrl, newsletter_auto_confirm: newsletterAutoConfirm },
+        form: { name, slug: req.params.slug, submit_label: submitLabel, success_message: successMessage, fields, newsletter_optin_key: newsletterOptinKey, newsletter_tag_key: newsletterTagKey, newsletter_tag_value: newsletterTagValue, redirect_url: redirectUrl, newsletter_auto_confirm: newsletterAutoConfirm, captcha },
         siteId, sites, isSuperadmin, error: "Il nome è obbligatorio.",
       });
     }
 
     await query(
-      `UPDATE forms SET name = $1, submit_label = $2, success_message = $3, fields = $4, newsletter_optin_key = $5, newsletter_tag_key = $6, newsletter_tag_value = $7, redirect_url = $8, newsletter_auto_confirm = $9, updated_at = NOW()
-       WHERE site_id = $10 AND slug = $11`,
-      [name, submitLabel, successMessage, JSON.stringify(fields), newsletterOptinKey, newsletterTagKey, newsletterTagValue, redirectUrl, newsletterAutoConfirm, siteId, req.params.slug]
+      `UPDATE forms SET name = $1, submit_label = $2, success_message = $3, fields = $4, newsletter_optin_key = $5, newsletter_tag_key = $6, newsletter_tag_value = $7, redirect_url = $8, newsletter_auto_confirm = $9, captcha = $10, updated_at = NOW()
+       WHERE site_id = $11 AND slug = $12`,
+      [name, submitLabel, successMessage, JSON.stringify(fields), newsletterOptinKey, newsletterTagKey, newsletterTagValue, redirectUrl, newsletterAutoConfirm, captcha, siteId, req.params.slug]
     );
+    // Il tag del captcha sta nell'HTML del form: senza un export subito le
+    // pagine statiche resterebbero senza e gli invii verrebbero rifiutati.
+    if (captcha !== existing.rows[0].captcha) exportPublishedPages({ siteId }).catch(() => {});
 
     res.redirect(`/admin/forms?site_id=${siteId}&saved=1`);
   } catch (err) { next(err); }
@@ -496,6 +511,21 @@ function isAjaxRequest(req) {
   return accept.includes("application/json");
 }
 
+// Challenge del captcha (public/captcha/client.js). enabled:false = captcha non
+// attivo su questo form: il client lascia passare l'invio senza modifiche.
+router.get("/forms/:siteId/:formSlug/challenge", challengeLimiter, async (req, res, next) => {
+  try {
+    const siteId = parseInt(req.params.siteId, 10);
+    const formDef = (await query(
+      "SELECT captcha FROM forms WHERE site_id = $1 AND slug = $2",
+      [siteId, req.params.formSlug]
+    )).rows[0];
+    res.set("Cache-Control", "no-store");
+    if (!formDef?.captcha) return res.json({ enabled: false });
+    res.json({ enabled: true, ...createChallenge(siteId, req.params.formSlug) });
+  } catch (err) { next(err); }
+});
+
 router.post("/forms/:siteId/:formSlug", formLimiter, resolveSite, formMultipart, async (req, res, next) => {
   try {
     const siteId = parseInt(req.params.siteId, 10);
@@ -525,9 +555,21 @@ router.post("/forms/:siteId/:formSlug", formLimiter, resolveSite, formMultipart,
     // definiti (whitelist) — un form scritto a mano (nessuna riga in `forms`)
     // resta libero come prima, per non rompere niente di preesistente.
     const formDef = (await query(
-      "SELECT fields, success_message, newsletter_optin_key, newsletter_tag_key, newsletter_tag_value, redirect_url, newsletter_auto_confirm FROM forms WHERE site_id = $1 AND slug = $2",
+      "SELECT fields, success_message, newsletter_optin_key, newsletter_tag_key, newsletter_tag_value, redirect_url, newsletter_auto_confirm, captcha FROM forms WHERE site_id = $1 AND slug = $2",
       [siteId, formSlug]
     )).rows[0];
+
+    // L'obbligo viene dalla definizione del form nel DB, mai dalla richiesta.
+    if (formDef?.captcha) {
+      const reason = await verifySolution(siteId, formSlug, req.body[CAPTCHA_FIELD]);
+      if (reason) {
+        logger.warn(`Form: invio rifiutato dal captcha (site=${siteId}, form=${formSlug}, motivo=${reason}, ip=${req.ip})`);
+        const message = res.locals.t("api.forms.captchaFailed");
+        if (isAjaxRequest(req)) return res.status(403).json({ error: message, code: `captcha_${reason}` });
+        return res.status(403).render("error", { message, layout: false });
+      }
+    }
+
     const allowedKeys = formDef ? new Set((formDef.fields || []).map(f => f.key)) : null;
 
     const cleanData = {};

@@ -52,6 +52,10 @@ function renderFormHtml(siteId, form) {
   const fields = Array.isArray(form.fields) ? form.fields : [];
   const fieldsHtml = fields.map(renderFormField).join("\n  ");
   const submitLabel = escapeHtml(form.submit_label || "Invia");
+  // Solo se il form ha il captcha attivo: altrimenti l'HTML resta identico.
+  const captchaHtml = form.captcha
+    ? `\n<noscript><p>Per inviare questo modulo serve JavaScript attivo.</p></noscript>\n<script src="/captcha/client.js" data-endpoint="/forms/${siteId}/${escapeHtml(form.slug)}" defer></script>`
+    : "";
   return `<form class="cms-form" action="/forms/${siteId}/${escapeHtml(form.slug)}" method="POST">
   <input type="text" name="_honeypot" style="position:absolute;left:-9999px;top:-9999px;" tabindex="-1" autocomplete="off" aria-hidden="true">
   ${fieldsHtml}
@@ -77,7 +81,7 @@ function renderFormHtml(siteId, form) {
     });
   })();
   </script>
-</form>`;
+</form>${captchaHtml}`;
 }
 
 async function expandForms(siteId, html) {
@@ -86,7 +90,7 @@ async function expandForms(siteId, html) {
   const slugs = [...new Set(matches.map(m => m[1]))];
   const placeholders = slugs.map((_, i) => `$${i + 2}`);
   const rows = (await query(
-    `SELECT slug, submit_label, fields FROM forms WHERE site_id = $1 AND slug IN (${placeholders.join(",")})`,
+    `SELECT slug, submit_label, fields, captcha FROM forms WHERE site_id = $1 AND slug IN (${placeholders.join(",")})`,
     [siteId, ...slugs]
   )).rows;
   const map = {};

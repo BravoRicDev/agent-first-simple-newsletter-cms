@@ -885,6 +885,26 @@ seguito lato client. Il server accetta solo path relativi o URL dello stesso
 dominio (un `_redirect` esterno arbitrario viene ignorato, anche se presente
 nel form).
 
+**Captcha anti-spam** (`forms.captcha`, casella nel builder admin, default
+spento): vale per il singolo form, non per il sito. Il browser risolve da solo
+un proof-of-work prima dell'invio (nessuna immagine, cookie o servizio
+esterno); senza soluzione valida `POST /forms/{siteId}/{slug}` risponde `403`
+con `code: captcha_required | captcha_invalid | captcha_expired |
+captcha_replayed`.
+- Con `{{form:slug}}` lo script viene inserito da solo.
+- Form scritto a mano: serve un form con lo stesso slug nel builder (con tutti
+  i campi inviati: gli altri vengono scartati) e questo tag nella pagina, da
+  aggiungere **prima** di attivare la casella:
+```
+<script src="/captcha/client.js" data-endpoint="/forms/SITO/SLUG" data-form="#id-del-form" defer></script>
+```
+  Il codice esistente resta com'è se invia `new FormData(form)`. Se costruisce
+  il corpo a mano, deve aggiungere il campo `cms_captcha` con il valore di
+  `await cmsCaptcha.token("/forms/SITO/SLUG")` (monouso, uno per invio).
+- Rende costosi gli invii automatici di massa; non ferma un bot che usa un
+  browser vero o che calcola la soluzione, né una persona. Non copre
+  `/newsletter/{siteId}/subscribe`, quiz e prenotazioni.
+
 ## TOKEN API DI LUNGA DURATA (per n8n/automazioni)
 
 Oltre al login OTP + `refresh-token` (pensato per sessioni interattive tipo

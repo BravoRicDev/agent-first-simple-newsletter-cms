@@ -878,6 +878,26 @@ must be followed client-side. The server only accepts relative paths or
 same-domain URLs (an arbitrary external `_redirect` is ignored, even if
 present in the form).
 
+**Anti-spam captcha** (`forms.captcha`, checkbox in the admin builder, off by
+default): applies to that single form, not to the site. The browser solves a
+proof-of-work by itself before submitting (no images, cookies or third
+parties); without a valid solution `POST /forms/{siteId}/{slug}` answers `403`
+with `code: captcha_required | captcha_invalid | captcha_expired |
+captcha_replayed`.
+- With `{{form:slug}}` the script is inserted automatically.
+- Hand-written form: it needs a builder form with the same slug (declaring all
+  submitted fields: the others are dropped) and this tag in the page, to be
+  added **before** ticking the checkbox:
+```
+<script src="/captcha/client.js" data-endpoint="/forms/SITE/SLUG" data-form="#form-id" defer></script>
+```
+  Existing code stays as is if it sends `new FormData(form)`. If it builds the
+  body by hand, it must add a `cms_captcha` field with the value of
+  `await cmsCaptcha.token("/forms/SITE/SLUG")` (single use, one per submission).
+- It makes bulk automated submissions expensive; it does not stop a bot that
+  drives a real browser or computes the solution, nor a human. It does not
+  cover `/newsletter/{siteId}/subscribe`, quizzes and bookings.
+
 ## LONG-LIVED API TOKENS (for n8n/automations)
 
 Besides OTP login + `refresh-token` (meant for interactive sessions like
