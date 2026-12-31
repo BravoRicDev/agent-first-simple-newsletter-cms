@@ -44,6 +44,68 @@ function trimTrailingWhitespace(out) {
   return out.replace(/[ \t]+$/, "");
 }
 
+// Indice subito dopo la stringa che inizia in `i` (apice o doppio apice).
+function skipString(code, i) {
+  const quote = code[i];
+  let j = i + 1;
+  while (j < code.length) {
+    if (code[j] === "\\") { j += 2; continue; }
+    if (code[j] === quote) return j + 1;
+    j++;
+  }
+  return code.length;
+}
+
+// Indice subito dopo il template literal che inizia in `i`.
+function skipTemplate(code, i) {
+  let j = i + 1;
+  while (j < code.length) {
+    if (code[j] === "\\") { j += 2; continue; }
+    if (code[j] === "`") return j + 1;
+    if (code[j] === "$" && code[j + 1] === "{") { j = findExprEnd(code, j + 2) + 1; continue; }
+    j++;
+  }
+  return code.length;
+}
+
+// Indice della `}` che chiude l'interpolazione `${...}` aperta prima di `start`.
+// Le graffe dentro stringhe, template annidati, commenti e regex non contano.
+function findExprEnd(code, start) {
+  let depth = 1;
+  let k = start;
+  while (k < code.length) {
+    const c = code[k];
+    const c1 = code[k + 1];
+    if (c === "'" || c === '"') { k = skipString(code, k); continue; }
+    if (c === "`") { k = skipTemplate(code, k); continue; }
+    if (c === "/" && c1 === "/") {
+      while (k < code.length && code[k] !== "\n") k++;
+      continue;
+    }
+    if (c === "/" && c1 === "*") {
+      const end = code.indexOf("*/", k + 2);
+      k = end === -1 ? code.length : end + 2;
+      continue;
+    }
+    if (c === "/" && prevTokenAllowsRegex(code.slice(start, k))) {
+      let j = k + 1;
+      let inClass = false;
+      while (j < code.length && code[j] !== "\n") {
+        if (code[j] === "\\") { j += 2; continue; }
+        if (code[j] === "[") inClass = true;
+        else if (code[j] === "]") inClass = false;
+        else if (code[j] === "/" && !inClass) break;
+        j++;
+      }
+      if (code[j] === "/") { k = j + 1; continue; }
+    }
+    if (c === "{") depth++;
+    else if (c === "}" && --depth === 0) return k;
+    k++;
+  }
+  return code.length;
+}
+
 // ── Tokenizer JavaScript: rimuove // e /* */ senza toccare stringhe/regex ──
 export function stripJsComments(code) {
   if (typeof code !== "string" || !code) return code;
@@ -91,37 +153,25 @@ export function stripJsComments(code) {
       continue;
     }
 
-    // Template literal: `...` — con interpolazione ${...} che può contenere
-    // code: processiamo l'interno dell'interpolazione ricorsivamente.
+    // Template literal: `...` — il testo si copia identico; solo il codice
+    // dentro ${...} viene ripulito, al suo posto.
     if (c === "`") {
       let j = i + 1;
-      let closed = false;
-      let suffix = "";
+      let tpl = "`";
       while (j < n) {
-        if (code[j] === "\\") { j += 2; continue; }
-        if (code[j] === "`") { closed = true; j++; break; }
+        if (code[j] === "\\") { tpl += code.slice(j, j + 2); j += 2; continue; }
+        if (code[j] === "`") { tpl += "`"; j++; break; }
         if (code[j] === "$" && code[j + 1] === "{") {
-          let depth = 1;
-          let k = j + 2;
-          while (k < n && depth > 0) {
-            if (code[k] === "\\") { k += 2; continue; }
-            if (code[k] === "{") depth++;
-            else if (code[k] === "}") depth--;
-            if (depth <= 0) break;
-            k++;
-          }
-          const expr = code.slice(j + 2, k);
-          const strippedExpr = stripJsComments(expr);
-          suffix += "${" + strippedExpr + (code[k] || "") + "}";
-          j = k + 1;
+          const end = findExprEnd(code, j + 2);
+          tpl += "${" + stripJsComments(code.slice(j + 2, end)) + (code[end] || "");
+          j = end + 1;
           continue;
         }
+        tpl += code[j];
         j++;
       }
-      const raw = code.slice(i + 1, closed ? j - 1 : n);
-      out += "`" + raw + (closed ? "`" : "");
-      out += suffix;
-      i = closed ? j : n;
+      out += tpl;
+      i = j;
       continue;
     }
 
@@ -261,17 +311,9 @@ export function collapseBlankLines(code) {
     }
     // template literal
     if (c === "`") {
-      let j = i + 1; let depth = 0;
-      while (j < n) {
-        if (code[j] === "\\") { j += 2; continue; }
-        if (code[j] === "`" && depth === 0) { j++; break; }
-        if (code[j] === "`" && depth > 0) { j++; continue; }
-        if (code[j] === "${") { depth++; j += 2; continue; }
-        if (code[j] === "}" && depth > 0) { depth--; j++; continue; }
-        j++;
-      }
-      out += code.slice(i, Math.min(n, j));
-      i = Math.min(n, j);
+      const j = skipTemplate(code, i);
+      out += code.slice(i, j);
+      i = j;
       continue;
     }
     // regex letterale: /.../ (solo se il contesto lascia intendere regex)
